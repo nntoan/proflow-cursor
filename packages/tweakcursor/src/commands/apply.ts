@@ -62,6 +62,17 @@ function selectPatches(cfg: TweakcursorConfig, ids: string[] | undefined, versio
 }
 
 export async function apply(opts: ApplyOptions): Promise<number> {
+  try {
+    return await applyInner(opts);
+  } catch (err) {
+    // A thrown ENOENT/EPERM here used to surface as a raw Node stack trace
+    // with no indication of which patch or file caused it.
+    log.error(err instanceof Error ? err.message : String(err));
+    return EXIT_USER_ERROR;
+  }
+}
+
+async function applyInner(opts: ApplyOptions): Promise<number> {
   let install;
   try {
     install = detectInstallation({ path: opts.installPath });

@@ -28,12 +28,30 @@ export async function runApply(
     onLine(line);
   };
 
+  try {
+    const code = await applyInner(install, config, deps, say);
+    return { lines, code };
+  } catch (err) {
+    // Never let a rejected promise escape the React effect: an uncaught
+    // ENOENT from the backup step used to kill the process with a raw Node
+    // stack trace and no indication of what failed.
+    say(`FAILED   ${err instanceof Error ? err.message : String(err)}`);
+    return { lines, code: 2 };
+  }
+}
+
+async function applyInner(
+  install: Installation,
+  config: TweakcursorConfig,
+  deps: { env: NodeJS.ProcessEnv; home: string; cliConfigPath: string },
+  say: (line: string) => void,
+): Promise<0 | 2 | 3> {
   const patches = enabledPatches(config).map((e) =>
     e.build({ version: install.version, options: config.patches[e.id]?.options ?? {} }),
   );
   if (patches.length === 0) {
     say("no patches enabled; nothing to do");
-    return { lines, code: 0 };
+    return 0;
   }
 
   for (const p of patches.filter((p) => !isVerified(p, install.version))) {
@@ -77,7 +95,7 @@ export async function runApply(
         say(`RESTORE FAILED — reinstall cursor-agent (${err instanceof Error ? err.message : String(err)})`);
       }
       await writeConfig({ ...config, changesApplied: false }, deps.env, deps.home);
-      return { lines, code: 3 };
+      return 3;
     }
   }
 
@@ -87,7 +105,7 @@ export async function runApply(
     deps.home,
   );
   say(failed > 0 ? `done with ${failed} failure(s) (posture B)` : "done");
-  return { lines, code: failed > 0 ? 2 : 0 };
+  return failed > 0 ? 2 : 0;
 }
 
 export function ApplyView({

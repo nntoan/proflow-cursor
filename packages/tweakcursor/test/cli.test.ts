@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cleanup, copyFixtureInstall, pkgRoot, tmpDir } from "./engine/helpers.js";
 
@@ -118,6 +118,35 @@ describe("cli", () => {
     const r2 = run(["--apply", "--yes"], env);
     expect(r2.code).toBe(0);
     expect(readFileSync(path.join(install.path, "index.js"), "utf8")).toBe(index);
+  });
+
+  it("--apply still works after upstream renumbers every chunk", () => {
+    // Regression for apply-crash-missing-chunk: renaming the chunks used to
+    // abort apply with an uncaught ENOENT out of the backup step.
+    const { env, install } = mkSandbox();
+    renameSync(path.join(install.path, "3863.index.js"), path.join(install.path, "6715.index.js"));
+    renameSync(path.join(install.path, "8008.index.js"), path.join(install.path, "1706.index.js"));
+    renameSync(path.join(install.path, "5622.index.js"), path.join(install.path, "483.index.js"));
+    renameSync(path.join(install.path, "2478.index.js"), path.join(install.path, "7005.index.js"));
+
+    const r = run(["--apply", "--yes"], env);
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("ENOENT");
+    expect(readFileSync(path.join(install.path, "6715.index.js"), "utf8")).toContain("he=!1");
+    expect(readFileSync(path.join(install.path, "1706.index.js"), "utf8")).toContain("console.error(");
+    expect(readFileSync(path.join(install.path, "index.js"), "utf8")).toContain(
+      '.description("Cursor Agent [tweakcursor]")',
+    );
+
+    // the non-default patch must also resolve by shape when named explicitly
+    const r2 = run(["--apply", "--yes", "--patches", "disable-third-party-extensibility"], env);
+    expect(r2.code).toBe(0);
+    expect(readFileSync(path.join(install.path, "483.index.js"), "utf8")).toContain(
+      "thirdPartyExtensibilityEnabled??!1",
+    );
+    expect(readFileSync(path.join(install.path, "7005.index.js"), "utf8")).toContain(
+      "getThirdPartyExtensibilityEnabled:j=()=>!1",
+    );
   });
 
   it("--apply --patches applies exactly the listed patch (non-additive)", () => {

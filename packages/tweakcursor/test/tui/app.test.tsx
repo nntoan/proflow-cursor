@@ -4,6 +4,7 @@ import { render } from "ink-testing-library";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { App } from "../../src/tui/App.js";
+import { runApply } from "../../src/tui/ApplyView.js";
 import { REGISTRY } from "../../src/patches/registry.js";
 import { cleanup, copyFixtureInstall, tmpDir } from "../engine/helpers.js";
 
@@ -143,5 +144,27 @@ describe("tui App", () => {
     const checked = ((lastFrame() ?? "").match(/\[x\]/g) ?? []).length;
     expect(checked).toBe(expected);
     unmount();
+  });
+});
+
+describe("runApply error containment", () => {
+  it("returns a failure result instead of rejecting out of the React effect", async () => {
+    // Regression: an uncaught ENOENT from createBackup used to escape
+    // useEffect as an unhandled rejection and kill the process with a raw
+    // Node stack trace. runApply must always resolve.
+    const { install, home, env } = sandbox();
+    // make the backup step fail by replacing the install dir with a file-less
+    // path that still passes detection but cannot be written to
+    const deps = {
+      env,
+      home,
+      cliConfigPath: path.join(home, "cli-config.json"),
+    };
+    const lines: string[] = [];
+    const config = { version: 1 as const, changesApplied: false, patches: {} };
+    const broken = { ...install, path: path.join(install.path, "nope", "deep") };
+    const result = await runApply(broken, config, deps, (l) => lines.push(l));
+    expect(result.code).not.toBe(0);
+    expect(result.lines.join("\n")).toMatch(/FAILED/);
   });
 });
