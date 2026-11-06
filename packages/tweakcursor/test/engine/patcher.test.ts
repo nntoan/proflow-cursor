@@ -298,16 +298,74 @@ describe("scan-list-filter anchor", () => {
     expect(report?.changes.map((c) => c.file)).not.toContain("5622.index.js");
   });
 
-  it("wildcard rejects non-scan-list-filter anchors", () => {
+  it("wildcard resolves a non-scan-list anchor by shape across the bundle", () => {
+    // Chunk numbers change every release; an anchor present in exactly one
+    // chunk must apply there without naming the chunk.
     const inst = mkInst();
     const [report] = applyPatches(inst, [
       patch({
-        id: "sl5",
-        files: [{ file: "*.js", anchors: [{ kind: "string", find: "x", replace: "y" }] }],
+        id: "sl5b",
+        files: [
+          {
+            file: "*.js",
+            anchors: [{ kind: "string", find: "function loadSkillRoots", replace: "function loadSkillRootsPatched" }],
+          },
+        ],
+      }),
+    ]);
+    expect(report?.status).toBe("applied");
+    expect(report?.changes.map((c) => c.file)).toEqual(["5622.index.js"]);
+    expect(read(inst, "5622.index.js")).toContain("function loadSkillRootsPatched");
+  });
+
+  it("wildcard anchor is a no-op on files that lack it (not a failure)", () => {
+    const inst = mkInst();
+    const [report] = applyPatches(inst, [
+      patch({
+        id: "sl5c",
+        files: [
+          { file: "*.js", anchors: [{ kind: "string", find: 'var u=!1;', replace: 'var u=!0;' }] },
+        ],
+      }),
+    ]);
+    expect(report?.status).toBe("applied");
+    expect(report?.changes.map((c) => c.file)).toEqual(["2478.index.js"]);
+  });
+
+  it("wildcard anchor matching NO file fails with the anchor in the reason", () => {
+    const inst = mkInst();
+    const [report] = applyPatches(inst, [
+      patch({
+        id: "sl5d",
+        files: [
+          { file: "*.js", anchors: [{ kind: "string", find: "NOT-IN-ANY-CHUNK", replace: "x" }] },
+        ],
       }),
     ]);
     expect(report?.status).toBe("failed");
-    expect(report?.failures[0]?.reason).toMatch(/only scan-list-filter/);
+    expect(report?.failures[0]?.file).toBe("*.js");
+    expect(report?.failures[0]?.reason).toContain("NOT-IN-ANY-CHUNK");
+  });
+
+  it("wildcard with several anchors requires EACH to match somewhere", () => {
+    // A typo in one anchor must not be masked by the others matching.
+    const inst = mkInst();
+    const [report] = applyPatches(inst, [
+      patch({
+        id: "sl5e",
+        files: [
+          {
+            file: "*.js",
+            anchors: [
+              { kind: "string", find: "var u=!1;", replace: "var u=!0;" },
+              { kind: "string", find: "TYPO-ANCHOR", replace: "x" },
+            ],
+          },
+        ],
+      }),
+    ]);
+    expect(report?.status).toBe("failed");
+    expect(report?.failures[0]?.reason).toContain("TYPO-ANCHOR");
   });
 
   it("rejects unsupported wildcard patterns", () => {

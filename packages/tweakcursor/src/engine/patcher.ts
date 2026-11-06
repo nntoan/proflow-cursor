@@ -232,24 +232,21 @@ export function applyPatches(
     const changes: FileChange[] = [];
     let failure: { file: string; reason: string } | null = null;
 
-    // Wildcard validation: only "*.js", and only with scan-list-filter anchors.
+    // Wildcard validation: only "*.js". A wildcard entry may carry ANY anchor
+    // kind — the file is chosen by shape (whichever chunk contains the anchor),
+    // which is the whole point: webpack chunk names are renumbered every
+    // release, so addressing a chunk by name breaks on update.
     for (const fp of patch.files) {
       if (!fp.file.includes("*")) continue;
       if (fp.file !== SCAN_FILTER_WILDCARD) {
         failure = { file: fp.file, reason: `unsupported file wildcard (only "${SCAN_FILTER_WILDCARD}")` };
         break;
       }
-      if (fp.anchors.some((a) => a.kind !== "scan-list-filter")) {
-        failure = {
-          file: fp.file,
-          reason: `"${SCAN_FILTER_WILDCARD}" files accept only scan-list-filter anchors`,
-        };
-        break;
-      }
     }
 
     const hasWildcard = patch.files.some((fp) => fp.file === SCAN_FILTER_WILDCARD);
-    let wildcardDetections = 0;
+    /** Per anchor identity, how many files matched it (wildcard entries only). */
+    const wildcardDetections = new Map<Anchor, number>();
 
     for (const fp of patch.files) {
       if (failure) break;
@@ -258,6 +255,9 @@ export function applyPatches(
       if (wildcard && relFiles.length === 0) {
         failure = { file: fp.file, reason: "no .js files in install dir" };
         break;
+      }
+      for (const anchor of fp.anchors) {
+        if (wildcard && !wildcardDetections.has(anchor)) wildcardDetections.set(anchor, 0);
       }
       for (const rel of relFiles) {
         const abs = path.resolve(install.path, rel);
@@ -280,14 +280,15 @@ export function applyPatches(
         for (const anchor of fp.anchors) {
           const ranges = anchorRanges(current, anchor);
           if (typeof ranges === "string") {
-            // Under a wildcard, most files contain no scan list — that is
-            // expected, not a failure. The patch-level check below fails the
-            // patch when NO file yielded a detection.
-            if (wildcard && anchor.kind === "scan-list-filter") continue;
+            // Under a wildcard most files do not contain a given anchor — that
+            // is expected, not a failure. The per-anchor check below fails the
+            // patch when an anchor matched in NO file. This is what lets anchors
+            // be resolved by SHAPE instead of by webpack chunk name.
+            if (wildcard) continue;
             failure = { file: rel, reason: ranges };
             break;
           }
-          if (anchor.kind === "scan-list-filter") wildcardDetections++;
+          if (wildcard) wildcardDetections.set(anchor, (wildcardDetections.get(anchor) ?? 0) + 1);
           for (const r of ranges) {
             hunks.push({ offset: r.start, before: current.slice(r.start, r.end), after: r.replacement });
           }
@@ -304,13 +305,22 @@ export function applyPatches(
       if (failure) break;
     }
 
-    // A scan-list filter that matched NOTHING in the whole bundle means
-    // upstream restructured the literal — fail loudly, never silently pass.
-    if (!failure && hasWildcard && wildcardDetections === 0) {
-      failure = {
-        file: SCAN_FILTER_WILDCARD,
-        reason: "no scan-list literal found in any bundle file",
-      };
+    // An anchor that matched NOTHING anywhere means upstream restructured the
+    // literal (or the anchor is a typo) — fail loudly, never silently pass.
+    if (!failure && hasWildcard) {
+      for (const [anchor, count] of wildcardDetections) {
+        if (count > 0) continue;
+        failure = {
+          file: SCAN_FILTER_WILDCARD,
+          reason:
+            anchor.kind === "scan-list-filter"
+              ? "no scan-list literal found in any bundle file"
+              : `no match for ${anchor.kind} anchor /${
+                  anchor.kind === "string" ? anchor.find : anchor.find.source
+                }/ in any bundle file`,
+        };
+        break;
+      }
     }
 
     if (!failure && !opts.skipGate) {
