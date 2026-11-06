@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { Installation } from "./discovery.js";
 
@@ -33,6 +41,13 @@ export function readManifest(install: Installation): BackupManifest | null {
 /**
  * Snapshots relFiles into <install>/.tweakcursor-backup/. Keeps the existing
  * pristine backup unless opts.force. Returns the files backed up ([] when kept).
+ *
+ * The snapshot is built in a sibling temp dir and renamed into place, so an
+ * interrupted run can never leave a backup-looking directory that has no
+ * manifest (the shape that made a crashed apply look recoverable when it was
+ * not). Files that do not exist are skipped: applyPatches owns the "file not
+ * found" failure and keeps its own no-write guarantee, so a missing path must
+ * never turn into a raw ENOENT here before any anchor has been validated.
  */
 export function createBackup(
   install: Installation,
@@ -41,27 +56,41 @@ export function createBackup(
 ): string[] {
   if (hasBackup(install) && !opts.force) return [];
   const dir = backupDir(install);
+  const staging = `${dir}.tmp-${process.pid}`;
   const manifest: BackupManifest = {
     createdAt: new Date().toISOString(),
     version: install.version,
     files: {},
   };
   const backed: string[] = [];
-  for (const rel of relFiles) {
-    const src = path.join(install.path, rel);
-    const content = readFileSync(src);
-    const dest = path.join(dir, rel);
-    mkdirSync(path.dirname(dest), { recursive: true });
-    copyFileSync(src, dest);
-    manifest.files[rel] = sha256(content);
-    backed.push(rel);
+
+  rmSync(staging, { recursive: true, force: true });
+  mkdirSync(staging, { recursive: true });
+  try {
+    for (const rel of relFiles) {
+      const src = path.join(install.path, rel);
+      if (!existsSync(src)) continue;
+      const content = readFileSync(src);
+      const dest = path.join(staging, rel);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      copyFileSync(src, dest);
+      manifest.files[rel] = sha256(content);
+      backed.push(rel);
+    }
+    // manifest lands with the payload, never before it
+    writeFileSync(
+      path.join(staging, "manifest.json"),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      "utf8",
+    );
+    // reclaim any prior (including manifest-less) directory only once the
+    // replacement is complete, so the window where neither exists is tiny
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(staging, dir);
+  } catch (err) {
+    rmSync(staging, { recursive: true, force: true });
+    throw err;
   }
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "manifest.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-    "utf8",
-  );
   return backed;
 }
 
