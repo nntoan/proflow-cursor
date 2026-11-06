@@ -1,8 +1,18 @@
 import type { TweakcursorConfig } from "../config.js";
 import type { Patch } from "../types.js";
 
-/** Version every built-in was anchor-verified against (posture B: others still attempted). */
-export const VERIFIED_VERSION = "2026.10.22-27dcf5f";
+/**
+ * Versions every built-in was anchor-verified against. Anchors resolve by
+ * SHAPE across the whole bundle rather than by webpack chunk name, so they
+ * survive the per-release chunk renumbering that `2026.11.05-86047df`
+ * introduced — that release renamed every chunk the registry used to address
+ * by name, which crashed apply with ENOENT before any anchor was validated.
+ * Both entries here were exercised end-to-end (apply + smoke) on real bundles.
+ */
+export const VERIFIED_VERSIONS = ["2026.11.05-86047df", "2026.10.22-27dcf5f"] as const;
+
+/** Latest anchor-verified version (used for display/diagnostics). */
+export const VERIFIED_VERSION = VERIFIED_VERSIONS[0];
 
 export interface PatchBuildContext {
   /** Installed cursor-agent version being patched. */
@@ -19,7 +29,7 @@ export interface RegistryEntry {
 }
 
 function base(id: string, description: string): Pick<Patch, "id" | "description" | "verifiedVersions"> {
-  return { id, description, verifiedVersions: [VERIFIED_VERSION] };
+  return { id, description, verifiedVersions: [...VERIFIED_VERSIONS] };
 }
 
 /** Skill/plugin scan-list keep policy: Cursor-native dirs + the cross-harness standard. */
@@ -51,17 +61,19 @@ const disableThirdPartyPlugins: RegistryEntry = {
           // skill-root policy chokepoint: every skill-root computation (the
           // workspace + home root builders in this bundle, and every chunk
           // importing them — e.g. the slash-command registry loader) flows
-          // through Ys, which filters the Ds dir table by its own `thirdParty`
+          // through this filter, which drops dirs by their own `thirdParty`
           // metadata. Forcing thirdParty exclusion here makes the keep-policy
           // hold no matter which extensibility flag any caller injects (the
           // DI default is ()=>!0, and the obvious gate sites do NOT reach
           // this service). Name-free: the table itself marks .cursor/.agents
           // thirdParty:!1 and every other harness thirdParty:!0, so dirs
           // added by future upstream releases are excluded automatically.
+          // The minified identifiers around it (`Ds`, `bi`, ...) change every
+          // release, so match the filter SHAPE, not the variable name.
           {
-            kind: "string",
-            find: "Ds.filter((e=>!e.builtin&&(t||!e.thirdParty)))",
-            replace: "Ds.filter((e=>!e.builtin&&!e.thirdParty))",
+            kind: "regex",
+            find: /([a-zA-Z$_][\w$]*)\.filter\(\(e=>!e\.builtin&&\([a-zA-Z$_][\w$]*\|\|!e\.thirdParty\)\)\)/,
+            replace: "$1.filter((e=>!e.builtin&&!e.thirdParty))",
           },
         ],
       },
@@ -78,9 +90,13 @@ const disableThirdPartyPlugins: RegistryEntry = {
         anchors: [{ kind: "scan-list-filter", keep: SCAN_LIST_KEEP }],
       },
       {
-        file: "3863.index.js",
+        // Headless wiring: `he=h.enableMarketplacePlugins` -> `he=!1`.
+        // Resolved by SHAPE across the bundle: this wiring lives in a
+        // hash-named chunk whose number is renumbered every release
+        // (3863 in 2026.10.22, 6715 in 2026.11.05, ...), so naming the file
+        // is what crashed apply with ENOENT.
+        file: "*.js",
         anchors: [
-          // headless wiring: `he=h.enableMarketplacePlugins` -> `he=!1`
           {
             kind: "regex",
             find: /([a-zA-Z$_]{1,3})=[a-zA-Z$_]+\.enableMarketplacePlugins/,
@@ -101,15 +117,11 @@ const disableThirdPartyExtensibility: RegistryEntry = {
     ...base("disable-third-party-extensibility", "Force thirdPartyExtensibilityEnabled false"),
     files: [
       {
-        file: "5622.index.js",
+        // Chunk names are renumbered every release, so both sites are found by
+        // shape. 5622/2478 in 2026.10.22 are 483/7005 in 2026.11.05.
+        file: "*.js",
         anchors: [
           { kind: "string", find: "thirdPartyExtensibilityEnabled??!0", replace: "thirdPartyExtensibilityEnabled??!1" },
-        ],
-      },
-      {
-        file: "2478.index.js",
-        anchors: [
-          // executor getter: `getThirdPartyExtensibilityEnabled:j=()=>!0` -> `()=>!1`
           {
             kind: "regex",
             find: /getThirdPartyExtensibilityEnabled:([a-zA-Z$_]+)=\(\)=>!0/,
@@ -132,10 +144,17 @@ const patchedIndicator: RegistryEntry = {
       {
         file: "index.js",
         anchors: [
+          // The description text is the only display-only, release-stable
+          // site. Upstream renamed it "Cursor Agent" -> "Start the Cursor
+          // Agent" and the surrounding minified identifiers change every
+          // release, so match the text with an optional prefix and append the
+          // marker to whatever wording is present. The program NAME literal
+          // (`new f.uB,"Cursor Agent")`) is deliberately NOT touched: it
+          // feeds the --help usage line. Version/update sources stay pristine.
           {
-            kind: "string",
-            find: '.description("Cursor Agent")',
-            replace: '.description("Cursor Agent [tweakcursor]")',
+            kind: "regex",
+            find: /\.description\("((?:Start the )?Cursor Agent)"\)/,
+            replace: '.description("$1 [tweakcursor]")',
           },
         ],
       },
@@ -209,7 +228,9 @@ const updateGuard: RegistryEntry = {
       ...base("update-guard", "Print patched-install warning at startup"),
       files: [
         {
-          file: "8008.index.js",
+          // Resolved by shape: the update kickoff lives in a hash-named chunk
+          // (8008 in 2026.10.22, 1706 in 2026.11.05, ...).
+          file: "*.js",
           anchors: [
             {
               kind: "regex",
