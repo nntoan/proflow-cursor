@@ -5,6 +5,20 @@ test/.local-fixtures/
 .tweakcursor-test/
 .DS_Store
 .omc/
+.cursor/
+
+# Spec-Kit — contributors run `specify init --here` on their own clone, so the
+# generated scaffolding stays out of the repo. Only the constitution is shared.
+#
+# NOTE: this must be `.specify/*`, not `.specify/`. Excluding the DIRECTORY
+# itself makes git skip it entirely, and it never looks inside — so a
+# `!` negation for a file within it can never match. Excluding the CONTENTS
+# (`.specify/*`) leaves the directory traversable and lets the negation work.
+# `.specify/memory/*` is then required so the negation below can reach the file.
+.specify/*
+!/.specify/memory/
+.specify/memory/*
+!/.specify/memory/constitution.md
 
 # Proflow Harness
 plans/
