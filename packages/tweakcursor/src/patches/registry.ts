@@ -7,9 +7,14 @@ import type { Patch } from "../types.js";
  * survive the per-release chunk renumbering that `2026.11.05-86047df`
  * introduced — that release renamed every chunk the registry used to address
  * by name, which crashed apply with ENOENT before any anchor was validated.
- * Both entries here were exercised end-to-end (apply + smoke) on real bundles.
+ * Every version here was exercised end-to-end (apply + smoke) on real bundles.
  */
-export const VERIFIED_VERSIONS = ["2026.11.05-86047df", "2026.10.22-27dcf5f"] as const;
+export const VERIFIED_VERSIONS = [
+  "2026.12.14-b001b4d",
+  "2026.12.10-bbb5732",
+  "2026.11.05-86047df",
+  "2026.10.22-27dcf5f",
+] as const;
 
 /** Latest anchor-verified version (used for display/diagnostics). */
 export const VERIFIED_VERSION = VERIFIED_VERSIONS[0];
@@ -35,6 +40,39 @@ function base(id: string, description: string): Pick<Patch, "id" | "description"
 /** Skill/plugin scan-list keep policy: Cursor-native dirs + the cross-harness standard. */
 export const SCAN_LIST_KEEP = [".cursor", ".agents"];
 
+const ID = "[a-zA-Z$_][\\w$]*";
+const CHAIN = `${ID}(?:\\??\\.${ID})*`;
+
+function thirdPartyDisjunction(backref: string): string {
+  const raw = `(?:[a-zA-Z$_][\\w$.?]*\\|\\|!\\${backref}\\.thirdParty|!\\${backref}\\.thirdParty\\|\\|[a-zA-Z$_][\\w$.?]*)`;
+  return `(?:\\(${raw}\\)|${raw})`;
+}
+
+// Matches both legacy `.filter((e=>!e.builtin&&(t||!e.thirdParty)))` and 2026.12+
+// pre-filtered `.filter((<p>=><flag>||!<p>.thirdParty))` (parenthesized or bare arrow,
+// any parameter identifier, either `||` operand order). Balanced arrow alternatives
+// prevent consuming a closing `)` from an enclosing call expression.
+const SKILL_ROOT_FILTER_RE = new RegExp(
+  `(${ID})\\.filter\\((?:` +
+    `\\(\\(?(${ID})\\)?=>((?:!\\2\\.builtin&&)?)${thirdPartyDisjunction("2")}\\)` +
+    `|\\(?(${ID})\\)?=>((?:!\\4\\.builtin&&)?)${thirdPartyDisjunction("4")}` +
+    `)\\)`,
+);
+
+// Matches both De Morgan shapes (`cfg.disableAutoUpdate || channel === "static"` and
+// `!cfg.disableAutoUpdate && channel !== "static"`), either `===`/`!==` operand order,
+// and either clause order, without coupling to `setTimeout` after the condition.
+const STATIC_EQ = `(?:"static"===${CHAIN}\\.channel|${CHAIN}\\.channel==="static")`;
+const STATIC_NEQ = `(?:"static"!==${CHAIN}\\.channel|${CHAIN}\\.channel!=="static")`;
+const DISABLE_AUTO_UPDATE = `${CHAIN}\\.disableAutoUpdate`;
+const UPDATE_GUARD_RE = new RegExp(
+  `(?:` +
+    `(!(?!\\s*!)(?=${DISABLE_AUTO_UPDATE}&&${STATIC_NEQ})|(?<![!\\w$.])(?=${DISABLE_AUTO_UPDATE}\\|\\|${STATIC_EQ}))` +
+    `(${DISABLE_AUTO_UPDATE})(&&${STATIC_NEQ}|\\|\\|${STATIC_EQ})` +
+    `|(${STATIC_NEQ}&&!|${STATIC_EQ}\\|\\|)(${DISABLE_AUTO_UPDATE})` +
+    `)`,
+);
+
 /** disable-third-party-plugins: force importThirdPartyPlugins false at every gate. */
 const disableThirdPartyPlugins: RegistryEntry = {
   id: "disable-third-party-plugins",
@@ -44,62 +82,32 @@ const disableThirdPartyPlugins: RegistryEntry = {
     ...base("disable-third-party-plugins", "Force importThirdPartyPlugins false"),
     files: [
       {
-        file: "index.js",
+        file: "*.js",
         anchors: [
-          // two filter sites: keep-list filter must ALWAYS run
           {
             kind: "string",
             find: ".importThirdPartyPlugins||(",
             replace: ".importThirdPartyPlugins&&!1||(",
           },
-          // loader gate: `a=s.importThirdPartyPlugins,` -> `a=!1,`
           {
             kind: "regex",
-            find: /([a-zA-Z$_])=[a-zA-Z$_]+\.importThirdPartyPlugins,/,
-            replace: "$1=!1,",
+            find: /([a-zA-Z$_][\w$]*)=[a-zA-Z$_][\w$]*(?:\.[a-zA-Z$_][\w$]*)*\.importThirdPartyPlugins([,;])/,
+            replace: "$1=!1$2",
           },
-          // skill-root policy chokepoint: every skill-root computation (the
-          // workspace + home root builders in this bundle, and every chunk
-          // importing them — e.g. the slash-command registry loader) flows
+          // skill-root policy chokepoint: every skill-root computation flows
           // through this filter, which drops dirs by their own `thirdParty`
-          // metadata. Forcing thirdParty exclusion here makes the keep-policy
-          // hold no matter which extensibility flag any caller injects (the
-          // DI default is ()=>!0, and the obvious gate sites do NOT reach
-          // this service). Name-free: the table itself marks .cursor/.agents
-          // thirdParty:!1 and every other harness thirdParty:!0, so dirs
-          // added by future upstream releases are excluded automatically.
-          // The minified identifiers around it (`Ds`, `bi`, ...) change every
-          // release, so match the filter SHAPE, not the variable name.
+          // metadata. Upstream 2026.12+ hoisted `!builtin` into a pre-filtered
+          // array (`Xe = Ye.filter(t => !t.builtin)`) and duplicated the helper
+          // in `connect-pool-worker.js` with a renamed callback parameter.
           {
             kind: "regex",
-            find: /([a-zA-Z$_][\w$]*)\.filter\(\(e=>!e\.builtin&&\([a-zA-Z$_][\w$]*\|\|!e\.thirdParty\)\)\)/,
-            replace: "$1.filter((e=>!e.builtin&&!e.thirdParty))",
+            find: SKILL_ROOT_FILTER_RE,
+            replace: "$1.filter(($2$4=>$3$5!$2$4.thirdParty))",
           },
-        ],
-      },
-      {
-        // User-local skill/plugin scan lists. The same literal exists in the
-        // main bundle (tuple form) AND in hash-named webpack chunks (path-string
-        // form), so it is found by shape across every .js file — addressing a
-        // chunk by name would both miss copies and break on every release.
-        // These lists are NOT gated by importThirdPartyPlugins; without this
-        // filter, third-party harness skills still surface in the CLI.
-        // Policy is a keep-list: .cursor (first-party) + .agents (cross-harness
-        // standard) survive; every other root is dropped, whatever its name.
-        file: "*.js",
-        anchors: [{ kind: "scan-list-filter", keep: SCAN_LIST_KEEP }],
-      },
-      {
-        // Headless wiring: `he=h.enableMarketplacePlugins` -> `he=!1`.
-        // Resolved by SHAPE across the bundle: this wiring lives in a
-        // hash-named chunk whose number is renumbered every release
-        // (3863 in 2026.10.22, 6715 in 2026.11.05, ...), so naming the file
-        // is what crashed apply with ENOENT.
-        file: "*.js",
-        anchors: [
+          { kind: "scan-list-filter", keep: SCAN_LIST_KEEP },
           {
             kind: "regex",
-            find: /([a-zA-Z$_]{1,3})=[a-zA-Z$_]+\.enableMarketplacePlugins/,
+            find: /([a-zA-Z$_][\w$]*)=[a-zA-Z$_][\w$]*\??\.enableMarketplacePlugins\b/,
             replace: "$1=!1",
           },
         ],
@@ -117,15 +125,13 @@ const disableThirdPartyExtensibility: RegistryEntry = {
     ...base("disable-third-party-extensibility", "Force thirdPartyExtensibilityEnabled false"),
     files: [
       {
-        // Chunk names are renumbered every release, so both sites are found by
-        // shape. 5622/2478 in 2026.10.22 are 483/7005 in 2026.11.05.
         file: "*.js",
         anchors: [
           { kind: "string", find: "thirdPartyExtensibilityEnabled??!0", replace: "thirdPartyExtensibilityEnabled??!1" },
           {
             kind: "regex",
-            find: /getThirdPartyExtensibilityEnabled:([a-zA-Z$_]+)=\(\)=>!0/,
-            replace: "getThirdPartyExtensibilityEnabled:$1=()=>!1",
+            find: /getThirdPartyExtensibilityEnabled(:[a-zA-Z$_][\w$]*)?=\(\)=>!0/,
+            replace: "getThirdPartyExtensibilityEnabled$1=()=>!1",
           },
         ],
       },
@@ -142,18 +148,18 @@ const patchedIndicator: RegistryEntry = {
     ...base("patched-indicator", "Append [tweakcursor] to the --help description"),
     files: [
       {
-        file: "index.js",
+        file: "*.js",
         anchors: [
           // The description text is the only display-only, release-stable
           // site. Upstream renamed it "Cursor Agent" -> "Start the Cursor
           // Agent" and the surrounding minified identifiers change every
-          // release, so match the text with an optional prefix and append the
-          // marker to whatever wording is present. The program NAME literal
+          // release, so match the text with an optional verb prefix and append
+          // the marker to whatever wording is present. The program NAME literal
           // (`new f.uB,"Cursor Agent")`) is deliberately NOT touched: it
           // feeds the --help usage line. Version/update sources stay pristine.
           {
             kind: "regex",
-            find: /\.description\("((?:Start the )?Cursor Agent)"\)/,
+            find: /\.description\("((?:(?:Start|Run|Launch) (?:the )?)?Cursor Agent)"\)/,
             replace: '.description("$1 [tweakcursor]")',
           },
         ],
@@ -192,7 +198,7 @@ const themes: RegistryEntry = {
       ...base("themes", "Replace diff highlight hex tables"),
       files: [
         {
-          file: "index.js",
+          file: "*.js",
           anchors: [
             {
               kind: "string",
@@ -228,14 +234,12 @@ const updateGuard: RegistryEntry = {
       ...base("update-guard", "Print patched-install warning at startup"),
       files: [
         {
-          // Resolved by shape: the update kickoff lives in a hash-named chunk
-          // (8008 in 2026.10.22, 1706 in 2026.11.05, ...).
           file: "*.js",
           anchors: [
             {
               kind: "regex",
-              find: /([a-zA-Z$_]{1,3})\.disableAutoUpdate\|\|"static"===([a-zA-Z$_]{1,3})\.channel\|\|setTimeout/,
-              replace: `(console.error(${JSON.stringify(msg)}),$1.disableAutoUpdate)||"static"===$2.channel||setTimeout`,
+              find: UPDATE_GUARD_RE,
+              replace: `$1$4(console.error(${JSON.stringify(msg)}),$2$5)$3`,
             },
           ],
         },

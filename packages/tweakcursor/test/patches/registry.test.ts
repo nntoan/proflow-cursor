@@ -43,14 +43,10 @@ describe("registry contract", () => {
     }
   });
 
-  it("no built-in addresses a webpack chunk by name", () => {
-    // Regression: chunk numbers are renumbered every release. Naming a chunk
-    // (3863.index.js, 5622.index.js, ...) made apply crash with ENOENT on the
-    // next cursor-agent update. Every file entry must be either the main
-    // bundle or the shape-resolved wildcard.
+  it("no built-in addresses a webpack chunk or entry file by hardcoded name", () => {
     for (const e of REGISTRY) {
       for (const f of e.build({ version: VERIFIED_VERSION, options: {} }).files) {
-        expect(f.file === "*.js" || f.file === "index.js").toBe(true);
+        expect(f.file).toBe("*.js");
       }
     }
   });
@@ -110,6 +106,51 @@ describe("disable-third-party-plugins", () => {
     expect(new Set([...tupleRoots, ...pathRoots])).toEqual(new Set([".cursor", ".agents"]));
   });
 
+  it("handles 2026.12+ pre-filtered chokepoint, worker bundle duplication, and minifier variants", () => {
+    const inst = mkInst();
+    const indexPath = path.join(inst.path, "index.js");
+    writeFileSync(
+      indexPath,
+      readFileSync(indexPath, "utf8")
+        .replace(
+          "var a=s.importThirdPartyPlugins,o=s.loadUserLocalPlugins??!0",
+          "var opt0=s.importThirdPartyPlugins;var o=s.loadUserLocalPlugins??!0",
+        )
+        .replace(
+          "function loadPlugins(){var opt0=s.importThirdPartyPlugins;var o=s.loadUserLocalPlugins??!0,c=s.loadCursorFirstParty??!0;if(!a",
+          "function loadPlugins(){var opt0=s.importThirdPartyPlugins;var o=s.loadUserLocalPlugins??!0,c=s.loadCursorFirstParty??!0;if(!opt0",
+        )
+        .replace(
+          "function Ys(t){return Ds.filter((e=>!e.builtin&&(t||!e.thirdParty)))}",
+          "var Xe=Ds.filter((t=>!t.builtin));function Ys(t){return Xe.filter((e=>t||!e.thirdParty))}var FIRST_PARTY_GLOBS=Xe.filter((t=>!t.thirdParty));var THIRD_PARTY_GLOBS=Xe.filter((t=>t.thirdParty));",
+        ),
+    );
+    const workerPath = path.join(inst.path, "connect-pool-worker.js");
+    writeFileSync(
+      workerPath,
+      '"use strict";\n' +
+        'var r$=[{configDir:".cursor",thirdParty:!1},{configDir:".otherharness",thirdParty:!0}];\n' +
+        "function id(x){return x}\n" +
+        "function workerRoots(e){return id(r$.filter(t=>e||!t.thirdParty))}\n" +
+        "function workerRootsAlt(flag){return r$.filter((item)=>!item.thirdParty||flag)}\n" +
+        "var wsvc={getSettings:function(){return{importThirdPartyPlugins:!0}}};\n" +
+        'function workerSkills(n){wsvc.getSettings().importThirdPartyPlugins||(n=n.filter((function(x){return"third-party"!==x})));return n}\n' +
+        "module.exports={workerRoots,workerRootsAlt,workerSkills};\n",
+    );
+
+    const report = applyOne("disable-third-party-plugins", inst);
+    expect(report.status).toBe("applied");
+
+    const patchedIndex = readFileSync(indexPath, "utf8");
+    expect(patchedIndex).toContain("opt0=!1;");
+    expect(patchedIndex).toContain("Xe.filter((e=>!e.thirdParty))");
+    expect(patchedIndex).toContain("THIRD_PARTY_GLOBS=Xe.filter((t=>t.thirdParty))");
+
+    const patchedWorker = readFileSync(workerPath, "utf8");
+    expect(patchedWorker).toContain("id(r$.filter((t=>!t.thirdParty)))");
+    expect(patchedWorker).toContain("r$.filter((item=>!item.thirdParty))");
+    expect(patchedWorker).toContain(".importThirdPartyPlugins&&!1||(");
+  });
 });
 
 describe("disable-third-party-extensibility", () => {
@@ -194,6 +235,50 @@ describe("update-guard", () => {
     expect(kickoff).toContain("console.error(");
     expect(kickoff).toContain(inst.version);
     expect(kickoff).toContain('r.disableAutoUpdate)||"static"===er.channel');
+  });
+
+  it("handles 2026.12+ negated if-block, non-Yoda comparison, and reversed clause order", () => {
+    for (const [name, snippet] of [
+      [
+        "2026.12 negated block",
+        'function kickoff(r,nr,cb){if(!r.disableAutoUpdate&&"static"!==nr.channel){const kind="cli";cb(kind)}}',
+      ],
+      [
+        "non-Yoda comparison without setTimeout",
+        'function kickoff(opts0,cfg0,cb){if(!opts0.disableAutoUpdate&&cfg0.channel!=="static"){cb("cli")}}',
+      ],
+      [
+        "channel-first negated conjunction",
+        'function kickoff(r,nr,cb){if("static"!==nr.channel&&!r.disableAutoUpdate){cb("cli")}}',
+      ],
+      [
+        "channel-first folded disjunction",
+        'function kickoff(r,er,cb){"static"===er.channel||r.disableAutoUpdate||cb("cli")}',
+      ],
+    ] as const) {
+      const inst = mkInst();
+      const chunkPath = path.join(inst.path, "8008.index.js");
+      writeFileSync(chunkPath, `"use strict";\n${snippet}\nmodule.exports={kickoff};\n`);
+      const report = applyOne("update-guard", inst);
+      expect(report.status, name).toBe("applied");
+
+      const patched = readFileSync(chunkPath, "utf8");
+      const errs: string[] = [];
+      const calls: string[] = [];
+      const mod = { exports: {} as { kickoff?: (r: { disableAutoUpdate?: boolean }, c: { channel?: string }, cb: (k: string) => void) => void } };
+      const fn = new Function("module", "exports", "console", patched);
+      fn(mod, mod.exports, { error: (m: string) => errs.push(m) });
+
+      mod.exports.kickoff?.({ disableAutoUpdate: true }, { channel: "stable" }, (k) => calls.push(k));
+      expect(calls, `${name} when disabled`).toEqual([]);
+      expect(errs.length, `${name} warning logged`).toBeGreaterThan(0);
+
+      mod.exports.kickoff?.({ disableAutoUpdate: false }, { channel: "static" }, (k) => calls.push(k));
+      expect(calls, `${name} when static`).toEqual([]);
+
+      mod.exports.kickoff?.({ disableAutoUpdate: false }, { channel: "stable" }, (k) => calls.push(k));
+      expect(calls, `${name} when active`).toEqual(["cli"]);
+    }
   });
 });
 

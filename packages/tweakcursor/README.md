@@ -46,9 +46,11 @@ paths, and adds a few quality-of-life tweaks on top.
   per-patch report, never a partial patch).
 - **Smoke verify** — after applying, `index.js --version` must still boot; on failure
   the backup is restored automatically.
-- **Anchor-verified versions** — patches are verified against cursor-agent
-  `2026.10.22-27dcf5f`. On any other version tweakcursor prints a loud UNVERIFIED
-  warning and attempts anyway (posture B), failing safely if anchors drifted.
+- **Anchor-verified versions**. Built-in patches are verified against cursor-agent
+  `2026.12.14-b001b4d`, `2026.12.10-bbb5732`, `2026.11.05-86047df`, and
+  `2026.10.22-27dcf5f`. Run `tweakcursor doctor` to inspect the verification matrix.
+  On any other version, tweakcursor prints a loud `UNVERIFIED` warning and attempts
+  each patch under posture B. A missed anchor leaves the install untouched.
 - **Restore anytime** — `tweakcursor --restore` returns the install to pristine.
 
 ## Commands
