@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import React from "react";
 import { render } from "ink-testing-library";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { App } from "../../src/tui/App.js";
 import { runApply } from "../../src/tui/ApplyView.js";
@@ -166,5 +166,22 @@ describe("runApply error containment", () => {
     const result = await runApply(broken, config, deps, (l) => lines.push(l));
     expect(result.code).not.toBe(0);
     expect(result.lines.join("\n")).toMatch(/FAILED/);
+  });
+
+  it("writes disableAutoUpdate when update-guard is enabled and another patch applies under posture B", async () => {
+    const { install, home, env, root } = sandbox();
+    writeFileSync(
+      path.join(install.path, "8008.index.js"),
+      '"use strict";\nvar SKILL_PATHS=[".cursor/skills/",".otherharness/skills/"];\n',
+    );
+    const cliConfigPath = path.join(root, "cli-config.json");
+    const deps = { env, home, cliConfigPath };
+    const lines: string[] = [];
+    const config = { version: 1 as const, changesApplied: false, patches: {} };
+    const result = await runApply(install, config, deps, (l) => lines.push(l));
+    expect(result.code).toBe(2);
+    expect(lines.join("\n")).toContain("FAILED   update-guard");
+    const cliCfg = JSON.parse(readFileSync(cliConfigPath, "utf8")) as Record<string, unknown>;
+    expect(cliCfg.disableAutoUpdate).toBe(true);
   });
 });

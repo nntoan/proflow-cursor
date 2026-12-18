@@ -77,12 +77,6 @@ async function applyInner(
     }
   }
 
-  const guard = reports.find((r) => r.id === "update-guard");
-  if (guard?.status === "applied") {
-    writeCliConfig({ disableAutoUpdate: true }, deps.cliConfigPath);
-    say("auto-update disabled (disableAutoUpdate: true)");
-  }
-
   const anyApplied = reports.some((r) => r.status === "applied");
   if (anyApplied) {
     const smoke = await smokeTest(install);
@@ -97,6 +91,12 @@ async function applyInner(
       await writeConfig({ ...config, changesApplied: false }, deps.env, deps.home);
       return 3;
     }
+  }
+
+  const guardEnabled = patches.some((p) => p.id === "update-guard");
+  if (guardEnabled && anyApplied) {
+    writeCliConfig({ disableAutoUpdate: true }, deps.cliConfigPath);
+    say("auto-update disabled (disableAutoUpdate: true)");
   }
 
   await writeConfig(

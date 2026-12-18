@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text, useInput } from "ink";
 import type { TweakcursorConfig } from "../config.js";
-import { isPatchEnabled, REGISTRY, VERIFIED_VERSION } from "../patches/registry.js";
+import { isPatchEnabled, REGISTRY, VERIFIED_VERSION, VERIFIED_VERSIONS } from "../patches/registry.js";
 import { Header, Menu } from "./ui.js";
 
 export function PatchToggles({
@@ -32,7 +32,7 @@ export function PatchToggles({
     });
   };
 
-  const unverified = installVersion !== VERIFIED_VERSION;
+  const unverified = !VERIFIED_VERSIONS.some((v) => v === installVersion);
   return (
     <Box flexDirection="column">
       <Header

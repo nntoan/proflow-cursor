@@ -134,13 +134,6 @@ async function applyInner(opts: ApplyOptions): Promise<number> {
     }
   }
 
-  // update-guard: the real guard is the official cli-config keys
-  const guardEnabled = patches.some((p) => p.id === "update-guard");
-  if (guardEnabled && reports.find((r) => r.id === "update-guard")?.status === "applied") {
-    writeCliConfig({ disableAutoUpdate: true });
-    log.ok("auto-update disabled via ~/.cursor/cli-config.json (disableAutoUpdate: true)");
-  }
-
   const anyApplied = reports.some((r) => r.status === "applied");
   if (anyApplied) {
     const smoke = await smokeTest(install);
@@ -155,6 +148,12 @@ async function applyInner(opts: ApplyOptions): Promise<number> {
       await writeConfig({ ...cfg, changesApplied: false });
       return EXIT_VERIFY_FAILED;
     }
+  }
+
+  const guardEnabled = patches.some((p) => p.id === "update-guard");
+  if (guardEnabled && anyApplied) {
+    writeCliConfig({ disableAutoUpdate: true });
+    log.ok("auto-update disabled via ~/.cursor/cli-config.json (disableAutoUpdate: true)");
   }
 
   await writeConfig({

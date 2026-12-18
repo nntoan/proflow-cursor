@@ -2,6 +2,7 @@ import { backupDir, hasBackup, readManifest } from "../engine/backup.js";
 import { isAutoUpdateDisabled, readCliConfig, type CliConfig } from "../engine/cliConfig.js";
 import { detectInstallation, findInstallations } from "../engine/discovery.js";
 import { checkRunning } from "../engine/verify.js";
+import { isVerified } from "../engine/versionGate.js";
 import { REGISTRY, VERIFIED_VERSION } from "../patches/registry.js";
 import { log } from "../ui/log.js";
 
@@ -70,8 +71,8 @@ export function doctor(opts: DoctorOptions): number {
   );
 
   log.info("\n== patch verification matrix ==");
-  const verified = selected.version === VERIFIED_VERSION;
   for (const entry of REGISTRY) {
+    const verified = isVerified(entry.build({ version: selected.version, options: {} }), selected.version);
     log.info(
       `  ${entry.id}: ${verified ? "verified" : `UNVERIFIED (anchors checked against ${VERIFIED_VERSION})`}`,
     );

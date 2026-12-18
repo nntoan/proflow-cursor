@@ -74,6 +74,16 @@ describe("cli", () => {
     expect(r.out).toContain("auto-update guard");
   });
 
+  it("doctor recognizes non-latest entries in VERIFIED_VERSIONS as verified", () => {
+    const { env, install, root } = mkSandbox();
+    const olderVerifiedDir = path.join(root, "2026.10.22-27dcf5f");
+    renameSync(install.path, olderVerifiedDir);
+    const r = run(["doctor"], { ...env, TWEAKCURSOR_INSTALL_PATH: olderVerifiedDir });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("disable-third-party-plugins: verified");
+    expect(r.out).not.toContain("disable-third-party-plugins: UNVERIFIED");
+  });
+
   it("--list-patches prints the registry", () => {
     const { env } = mkSandbox();
     const r = run(["--list-patches"], env);
@@ -202,5 +212,18 @@ describe("cli", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("UNVERIFIED");
     expect(readFileSync(path.join(install.path, "index.js"), "utf8")).toContain("[tweakcursor]");
+  });
+
+  it("posture B: still writes disableAutoUpdate to cli-config when update-guard banner misses but other patches apply", () => {
+    const { env, install } = mkSandbox();
+    writeFileSync(path.join(install.path, "8008.index.js"), '"use strict";\nvar SKILL_PATHS=[".cursor/skills/",".otherharness/skills/"];\n');
+    const r = run(["--apply", "--yes"], env);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("failed   update-guard");
+    const cliCfg = JSON.parse(readFileSync(env.TWEAKCURSOR_CLI_CONFIG_PATH as string, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(cliCfg.disableAutoUpdate).toBe(true);
   });
 });
