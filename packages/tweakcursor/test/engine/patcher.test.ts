@@ -87,6 +87,31 @@ describe("applyPatches anchors", () => {
     expect(content).toContain('addBgHex:"#2b3f2b"');
   });
 
+  it("regex anchor substitutes empty string for unmatched optional groups (never literal $N)", () => {
+    const inst = mkInst();
+    const [report] = applyPatches(inst, [
+      patch({
+        id: "p3-opt",
+        files: [
+          {
+            file: "index.js",
+            anchors: [
+              {
+                kind: "regex",
+                find: /function (missingPrefix_)?version(\(\))/,
+                replace: "function $1version$2/*$9*/",
+              },
+            ],
+          },
+        ],
+      }),
+    ]);
+    expect(report?.status).toBe("applied");
+    const content = read(inst, "index.js");
+    expect(content).toContain("function version()/*$9*/");
+    expect(content).not.toContain("$1");
+  });
+
   it("FAILED on zero matches, file untouched", () => {
     const inst = mkInst();
     const before = read(inst, "index.js");

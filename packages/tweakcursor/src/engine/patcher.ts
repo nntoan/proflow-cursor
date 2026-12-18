@@ -129,8 +129,9 @@ function findStringPositions(content: string, find: string): number[] {
 
 function substituteDollars(replacement: string, match: RegExpMatchArray): string {
   return replacement.replace(/\$(\d+)/g, (whole, n: string) => {
-    const group = match[Number(n)];
-    return group === undefined ? whole : group;
+    const idx = Number(n);
+    if (idx < 1 || idx >= match.length) return whole;
+    return match[idx] ?? "";
   });
 }
 
