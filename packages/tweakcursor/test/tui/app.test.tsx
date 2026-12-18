@@ -31,13 +31,27 @@ afterEach(() => {
 
 const tick = (ms = 60): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+async function waitForFrame(
+  lastFrame: () => string | undefined,
+  needle: string,
+  timeoutMs = 5000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const frame = lastFrame() ?? "";
+    if (frame.includes(needle)) return frame;
+    await tick(25);
+  }
+  return lastFrame() ?? "";
+}
+
 describe("tui App", () => {
   it("boots to the main menu and quits on q", async () => {
     const { install, home, env } = sandbox();
     const { lastFrame, stdin, unmount } = render(
       <App env={env} home={home} installPath={install.path} />,
     );
-    await tick(150);
+    await waitForFrame(lastFrame, "Apply patches");
     expect(lastFrame()).toContain(`cursor-agent ${install.version}`);
     expect(lastFrame()).toContain("Apply patches");
     stdin.write("q");
@@ -62,11 +76,11 @@ describe("tui App", () => {
     const { lastFrame, stdin, unmount } = render(
       <App env={env} home={home} installPath={install.path} />,
     );
-    await tick(150);
+    await waitForFrame(lastFrame, "Apply patches");
 
     // menu -> Patches
     stdin.write("\r");
-    await tick();
+    await waitForFrame(lastFrame, "disable-third-party-plugins");
     expect(lastFrame()).toContain("disable-third-party-plugins");
 
     // toggle themes ON (4th entry: plugins, extensibility, indicator, themes)
@@ -75,11 +89,11 @@ describe("tui App", () => {
     stdin.write("[B");
     await tick();
     stdin.write("\r");
-    await tick();
+    await waitForFrame(lastFrame, "[x] themes");
     expect(lastFrame()).toContain("[x] themes");
 
     stdin.write(""); // back
-    await tick();
+    await waitForFrame(lastFrame, "Apply patches");
 
     // menu -> Apply (down x3: themes, guard, apply)
     stdin.write("[B");
@@ -87,9 +101,7 @@ describe("tui App", () => {
     stdin.write("[B");
     await tick();
     stdin.write("\r");
-    await tick(400);
-
-    const frame = lastFrame() ?? "";
+    const frame = await waitForFrame(lastFrame, "Apply report");
     expect(frame).toContain("Apply report");
     expect(frame).toContain("applied  disable-third-party-plugins");
     expect(frame).toContain("applied  themes");
